@@ -170,17 +170,33 @@ def print_divider() -> None:
     console.rule("[dim]turn complete[/dim]", style="dim")
 
 
-def print_cost(input_tokens: int, output_tokens: int) -> None:
-    cost_in = (input_tokens / 1_000_000) * 3
-    cost_out = (output_tokens / 1_000_000) * 15
+def print_cost(
+    input_tokens: int,
+    output_tokens: int,
+    *,
+    cache_read_tokens: int = 0,
+    cache_creation_tokens: int = 0,
+) -> None:
+    uncached = max(0, input_tokens - cache_read_tokens - cache_creation_tokens)
+    cost_in = (
+        (uncached / 1_000_000) * 3.0
+        + (cache_creation_tokens / 1_000_000) * 3.75
+        + (cache_read_tokens / 1_000_000) * 0.30
+    )
+    cost_out = (output_tokens / 1_000_000) * 15.0
     total = cost_in + cost_out
     table = Table.grid(padding=(0, 2))
     table.add_column(style="cyan")
     table.add_column(style="white")
     table.add_row("input", f"{input_tokens} tokens")
+    if cache_read_tokens > 0 or cache_creation_tokens > 0:
+        hit_rate = (cache_read_tokens / input_tokens * 100.0) if input_tokens > 0 else 0.0
+        table.add_row("cache read", f"{cache_read_tokens} tokens ({hit_rate:.1f}% hit)")
+        if cache_creation_tokens > 0:
+            table.add_row("cache write", f"{cache_creation_tokens} tokens")
     table.add_row("output", f"{output_tokens} tokens")
     table.add_row("estimate", f"${total:.4f}")
-    console.print(Panel(table, title="Cost", border_style="cyan", box=box.ROUNDED))
+    console.print(Panel(table, title="Cost & Cache", border_style="cyan", box=box.ROUNDED))
 
 
 def print_retry(attempt: int, max_retries: int, reason: str) -> None:
@@ -350,10 +366,14 @@ _TOOL_ICONS = {
     "list_files": "📁",
     "grep_search": "🔍",
     "run_shell": "💻",
+    "run_python_sandbox": "🐍",
+    "rollback_checkpoint": "⏪",
+    "call_deferred_tool": "🔌",
     "skill": "⚡",
     "skill_create": "🍪",
     "skill_evolve": "🧬",
     "agent": "🤖",
+    "batch_agents": "🐝",
 }
 
 
@@ -383,4 +403,14 @@ def _get_tool_summary(name: str, inp: dict) -> str:
         return inp.get("skill_name", "")
     if name == "agent":
         return f'[{inp.get("type", "general")}] {inp.get("description", "")}'
+    if name == "batch_agents":
+        tasks = inp.get("tasks") or []
+        return f"{len(tasks)} parallel task(s)"
+    if name == "run_python_sandbox":
+        code = str(inp.get("code") or "").strip().splitlines()
+        return code[0][:60] if code else ""
+    if name == "rollback_checkpoint":
+        return str(inp.get("checkpoint_id") or "latest")
+    if name == "call_deferred_tool":
+        return str(inp.get("tool_name") or "")
     return ""

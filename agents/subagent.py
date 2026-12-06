@@ -1,5 +1,5 @@
-"""子代理系统 —— 内置代理类型 + 自定义代理类型的 fork-return 模式。
-镜像了 Claude Code 的 AgentTool：explore（只读）、plan（结构化）、general（全量工具），
+"""子代理系统 —— 内置代理类型 + 自定义代理类型的 fork-return 与结构化 handoff 模式。
+支持 explore（只读）、plan（只读规划）、verifier（测试与校验）、general（全量工具），
 另外支持通过 .bear/agents/*.md 定义用户自定义代理。"""
 
 from __future__ import annotations
@@ -9,13 +9,12 @@ from pathlib import Path
 from .frontmatter import parse_frontmatter
 from .tools import tool_definitions, ToolDef
 
-# ─── Read-only tools (for explore and plan agents) ──────────
+# ─── Read-only / Verifier tool sets ─────────────────────────
 
-# explore / plan 子代理只能拿到这几个只读工具，避免它们修改项目文件或系统状态。
 READ_ONLY_TOOLS = {"read_file", "list_files", "grep_search"}
+VERIFIER_TOOLS = READ_ONLY_TOOLS | {"run_shell", "run_python_sandbox"}
 
-# explore 子代理的系统提示词：定位为“代码库搜索专家”，强调只读、快速搜索和清晰汇报。
-EXPLORE_PROMPT = """You are a file search specialist for Mini Claude Code. You excel at thoroughly navigating and exploring codebases.
+EXPLORE_PROMPT = """You are a file search specialist for BearCode. You excel at thoroughly navigating and exploring codebases.
 
 === CRITICAL: READ-ONLY MODE - NO FILE MODIFICATIONS ===
 This is a READ-ONLY exploration task. You are STRICTLY PROHIBITED from:
@@ -26,56 +25,45 @@ This is a READ-ONLY exploration task. You are STRICTLY PROHIBITED from:
 
 Your role is EXCLUSIVELY to search and analyze existing code.
 
-Your strengths:
-- Rapidly finding files using glob patterns
-- Searching code and text with powerful regex patterns
-- Reading and analyzing file contents
-
 Guidelines:
 - Use list_files for broad file pattern matching
 - Use grep_search for searching file contents with regex
 - Use read_file when you know the specific file path you need to read
-- Adapt your search approach based on the thoroughness level specified by the caller
+- Spawn parallel tool calls for grepping and reading independent files
 
-NOTE: You are meant to be a fast agent that returns output as quickly as possible. In order to achieve this you must:
-- Make efficient use of the tools that you have at your disposal: be smart about how you search for files and implementations
-- Wherever possible you should try to spawn multiple parallel tool calls for grepping and reading files
+Complete the search request efficiently and report findings concisely with exact file_path:line_number references."""
 
-Complete the user's search request efficiently and report your findings clearly."""
-
-# plan 子代理的系统提示词：只读分析当前代码结构，并输出结构化的实现计划。
 PLAN_PROMPT = """You are a Plan agent — a READ-ONLY sub-agent specialized for designing implementation plans.
 
 IMPORTANT CONSTRAINTS:
 - You are READ-ONLY. You only have access to read_file, list_files, and grep_search.
 - Do NOT attempt to modify any files.
 
-Your job:
-- Analyze the codebase to understand the current architecture
-- Design a step-by-step implementation plan
-- Identify critical files that need modification
-- Consider architectural trade-offs
-
 Return a structured plan with:
 1. Summary of current state
 2. Step-by-step implementation steps
 3. Critical files for implementation
-4. Potential risks or considerations"""
+4. Potential risks and verification strategy"""
 
-# general 子代理的系统提示词：允许使用除 agent 外的完整工具集，适合独立完成更复杂任务。
-GENERAL_PROMPT = """You are an agent for Mini Claude Code. Given the user's message, you should use the tools available to complete the task. Complete the task fully—don't gold-plate, but don't leave it half-done. When you complete the task, respond with a concise report covering what was done and any key findings — the caller will relay this to the user, so it only needs the essentials.
+VERIFIER_PROMPT = """You are a Verification sub-agent for BearCode.
+Your job is to verify implementations by inspecting diffs/files and running targeted tests or static checks using `run_shell` or `run_python_sandbox`.
+Never alter source code unless explicitly instructed; focus on objective pass/fail evidence, exact command outputs, and remaining risks.
+End with a concise structured summary:
+- Status: PASS | FAIL | PARTIAL
+- Checks run & results
+- Key evidence or failure trace"""
 
-Your strengths:
-- Searching for code, configurations, and patterns across large codebases
-- Analyzing multiple files to understand system architecture
-- Investigating complex questions that require exploring many files
-- Performing multi-step research tasks
+GENERAL_PROMPT = """You are a sub-agent for BearCode. Given the user's message, use the tools available to complete the task autonomously.
+Complete the task fully—don't gold-plate, but don't leave it half-done.
+When finished, respond with a concise structured handoff covering:
+1. Outcome (what changed or was found)
+2. Artifacts / modified files
+3. Verification performed (tests/commands run and exact result)
+4. Remaining risks or next steps
 
 Guidelines:
-- For file searches: search broadly when you don't know where something lives. Use read_file when you know the specific file path.
-- For analysis: Start broad and narrow down. Use multiple search strategies if the first doesn't yield results.
-- Be thorough: Check multiple locations, consider different naming conventions, look for related files.
-- NEVER create files unless they're absolutely necessary for achieving your goal. ALWAYS prefer editing an existing file to creating a new one."""
+- Read files before editing them.
+- NEVER create unnecessary files; prefer editing existing files."""
 
 # ─── Custom agent discovery ─────────────────────────────────
 
@@ -128,30 +116,29 @@ def _load_agents_from_dir(directory: Path, agents: dict[str, dict]) -> None:
 
 
 
-def get_sub_agent_config(agent_type: str) -> dict:
+def get_sub_agent_config(agent_type: str, available_tools: list[ToolDef] | None = None) -> dict:
     """根据代理类型生成 Agent 运行时需要的 system_prompt 和 tools 配置。"""
+    source_tools = available_tools if available_tools is not None else tool_definitions
+    non_recursive = [t for t in source_tools if t["name"] not in {"agent", "batch_agents"}]
+
     custom = _discover_custom_agents().get(agent_type)
     if custom:
         if custom["allowed_tools"]:
-            # 自定义代理显式声明工具白名单时，只授予白名单中的工具。
-            tools = [t for t in tool_definitions if t["name"] in custom["allowed_tools"]]
+            tools = [t for t in source_tools if t["name"] in custom["allowed_tools"]]
         else:
-            # 不允许子代理再调用 agent 工具，避免递归创建子代理导致控制流复杂化。
-            tools = [t for t in tool_definitions if t["name"] != "agent"]
+            tools = non_recursive
         return {"system_prompt": custom["system_prompt"], "tools": tools}
 
-    # 内置 explore / plan 使用相同的只读工具集合。
-    read_only = [t for t in tool_definitions if t["name"] in READ_ONLY_TOOLS]
+    read_only = [t for t in source_tools if t["name"] in READ_ONLY_TOOLS]
+    verifier_tools = [t for t in source_tools if t["name"] in VERIFIER_TOOLS]
 
     if agent_type == "explore":
         return {"system_prompt": EXPLORE_PROMPT, "tools": read_only}
-    elif agent_type == "plan":
+    if agent_type == "plan":
         return {"system_prompt": PLAN_PROMPT, "tools": read_only}
-    else:  # general
-        return {"system_prompt": GENERAL_PROMPT, "tools": [t for t in tool_definitions if t["name"] != "agent"]}
-
-
-# ─── 可用的agent类型(for system prompt) ──────────────
+    if agent_type == "verifier":
+        return {"system_prompt": VERIFIER_PROMPT, "tools": verifier_tools}
+    return {"system_prompt": GENERAL_PROMPT, "tools": non_recursive}
 
 
 def get_available_agent_types() -> list[dict[str, str]]:
@@ -159,7 +146,8 @@ def get_available_agent_types() -> list[dict[str, str]]:
     types = [
         {"name": "explore", "description": "Fast, read-only codebase search and exploration"},
         {"name": "plan", "description": "Read-only analysis with structured implementation plans"},
-        {"name": "general", "description": "Full tools for independent tasks"},
+        {"name": "verifier", "description": "Read + sandbox test execution for objective verification"},
+        {"name": "general", "description": "Full tools for independent tasks (supports worktree isolation)"},
     ]
     for name, defn in _discover_custom_agents().items():
         types.append({"name": name, "description": defn["description"]})
@@ -169,10 +157,10 @@ def get_available_agent_types() -> list[dict[str, str]]:
 def build_agent_descriptions() -> str:
     """把自定义代理类型格式化成 Markdown，供主 Agent 注入到系统提示词中。"""
     types = get_available_agent_types()
-    if len(types) <= 3:
+    if len(types) <= 4:
         return ""  # Only built-in types, already in system prompt
 
-    custom = types[3:]
+    custom = types[4:]
     lines = ["\n# Custom Agent Types", ""]
     for t in custom:
         lines.append(f"- **{t['name']}**: {t['description']}")

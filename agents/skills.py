@@ -9,10 +9,12 @@ from pathlib import Path
 from typing import Any
 
 from .frontmatter import parse_frontmatter
+from .retrieval import HybridRetriever, RetrievalDocument, tokenize_mixed
 from .skill_evolution import (
     create_skill_file,
     evolve_skill_file,
     format_skill_stats,
+    load_skill_stats,
     record_online_skill_provenance,
     record_skill_feedback,
     record_skill_invocation,
@@ -190,55 +192,12 @@ def build_skill_descriptions() -> str:
     return "\n".join(lines)
 
 
-_TOKEN_RE = re.compile(r"[a-zA-Z0-9]+|[\u4e00-\u9fff]{1,2}")
-_STOP_TOKENS = {
-    "请帮",
-    "帮我",
-    "我做",
-    "做一",
-    "一次",
-    "一下",
-    "这个",
-    "那个",
-    "一个",
-    "用户",
-    "问题",
-    "回答",
-    "生成",
-    "使用",
-    "需要",
-}
-
-
 def _tokens(text: str) -> set[str]:
-    raw = str(text or "").lower().replace("_", " ").replace("-", " ")
-    found = {m.group(0) for m in _TOKEN_RE.finditer(raw)}
-    expanded = set(found)
-    for token in found:
-        if len(token) > 3 and token.endswith("s"):
-            expanded.add(token[:-1])
-    found = expanded
-    cjk = re.findall(r"[\u4e00-\u9fff]+", raw)
-    for chunk in cjk:
-        if len(chunk) >= 2:
-            found.update(chunk[i : i + 2] for i in range(len(chunk) - 1))
-    return {x for x in found if x.strip() and x not in _STOP_TOKENS}
+    return set(tokenize_mixed(text))
 
 
 def _token_list(text: str) -> list[str]:
-    raw = str(text or "").lower().replace("_", " ").replace("-", " ")
-    tokens = [m.group(0) for m in _TOKEN_RE.finditer(raw)]
-    for chunk in re.findall(r"[\u4e00-\u9fff]+", raw):
-        if len(chunk) >= 2:
-            tokens.extend(chunk[i : i + 2] for i in range(len(chunk) - 1))
-    expanded: list[str] = []
-    for token in tokens:
-        if not token.strip() or token in _STOP_TOKENS:
-            continue
-        expanded.append(token)
-        if len(token) > 3 and token.endswith("s"):
-            expanded.append(token[:-1])
-    return expanded
+    return tokenize_mixed(text)
 
 
 def _skill_search_text(skill: SkillDefinition) -> str:
@@ -252,54 +211,62 @@ def _skill_search_text(skill: SkillDefinition) -> str:
     )
 
 
+def _skill_utility_factor(skill_name: str, stats: dict[str, Any]) -> float:
+    entry = stats.get(skill_name)
+    if not isinstance(entry, dict):
+        return 1.0
+    retrieved = int(entry.get("retrieved", 0) or 0)
+    relevant = int(entry.get("relevant", 0) or 0)
+    used = int(entry.get("used", 0) or 0)
+    if retrieved < 4:
+        return 1.0
+    rel_rate = relevant / max(1, retrieved)
+    used_rate = used / max(1, retrieved)
+    if relevant == 0 and retrieved >= 5:
+        return 0.35
+    return max(0.45, min(1.25, 0.75 + 0.25 * rel_rate + 0.25 * used_rate))
+
+
 def retrieve_relevant_skills(
     query: str,
     *,
     limit: int = 3,
     min_score: float = 0.08,
 ) -> list[dict[str, Any]]:
-    query_terms = _token_list(query)
-    query_tokens = set(query_terms)
-    if not query_tokens:
+    skills = discover_skills()
+    if not skills or not str(query or "").strip():
         return []
 
-    docs: list[tuple[SkillDefinition, list[str]]] = []
-    document_frequency: Counter[str] = Counter()
-    for skill in discover_skills():
-        meta_terms = _token_list("\n".join([skill.name, skill.description, skill.when_to_use or ""]))
-        body_terms = _token_list(skill.prompt_template[:2500])
-        terms = (meta_terms * 3) + body_terms
-        if not terms:
+    stats = load_skill_stats()
+    docs: list[RetrievalDocument] = []
+    for skill in skills:
+        clean_desc = re.sub(r"[^a-zA-Z0-9\u4e00-\u9fff]+", "", str(skill.description or ""))
+        if not clean_desc and not (skill.when_to_use or "").strip() and not (skill.prompt_template or "").strip():
             continue
-        docs.append((skill, terms))
-        document_frequency.update(set(terms))
+        docs.append(
+            RetrievalDocument(
+                doc_id=skill.name,
+                title=skill.name,
+                meta_text="\n".join([skill.description if clean_desc else "", skill.when_to_use or ""]),
+                body_text=skill.prompt_template[:2500],
+                payload=skill,
+                utility_factor=_skill_utility_factor(skill.name, stats),
+            )
+        )
+
     if not docs:
         return []
 
-    avg_doc_len = sum(len(terms) for _, terms in docs) / max(1, len(docs))
-    doc_count = len(docs)
-    k1 = 1.4
-    b = 0.75
+    retriever = HybridRetriever(docs)
+    results = retriever.search(query, limit=max(1, int(limit or 1)), min_score=min_score)
     hits: list[dict[str, Any]] = []
-    for skill, terms in docs:
-        term_counts = Counter(terms)
-        overlap = query_tokens & set(term_counts)
-        if not overlap:
-            continue
-        raw_score = 0.0
-        doc_len = max(1, len(terms))
-        for token in overlap:
-            tf = term_counts[token]
-            idf = math.log(1 + (doc_count - document_frequency[token] + 0.5) / (document_frequency[token] + 0.5))
-            denom = tf + k1 * (1 - b + b * doc_len / max(1.0, avg_doc_len))
-            raw_score += idf * (tf * (k1 + 1)) / max(denom, 0.0001)
-        name_bonus = 0.15 if skill.name.lower() in str(query or "").lower() else 0.0
-        score = min(1.0, (raw_score / max(3.0, len(query_tokens))) + name_bonus)
-        if score < float(min_score):
-            continue
+    for item in results:
+        skill: SkillDefinition = item["doc"].payload
         hits.append(
             {
-                "score": float(score),
+                "score": float(item["score"]),
+                "bm25": float(item["bm25"]),
+                "cosine": float(item["cosine"]),
                 "name": skill.name,
                 "description": skill.description,
                 "when_to_use": skill.when_to_use or "",
@@ -309,9 +276,7 @@ def retrieve_relevant_skills(
                 "skill_dir": skill.skill_dir,
             }
         )
-
-    hits.sort(key=lambda item: float(item.get("score", 0.0)), reverse=True)
-    return hits[: max(1, int(limit or 1))]
+    return hits
 
 
 def format_retrieved_skill_context(query: str, *, limit: int = 3) -> tuple[str, dict[str, Any] | None]:

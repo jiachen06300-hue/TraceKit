@@ -12,6 +12,7 @@ from urllib.parse import urlparse
 from dotenv import find_dotenv, load_dotenv
 
 from .agent import Agent
+from .trace import export_trace_html
 from .ui import (
     print_welcome,
     print_user_prompt,
@@ -41,8 +42,8 @@ from .online_skill_eval import format_online_skill_eval_async
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        prog="mini-claude",
-        description="Bear Code — a minimal coding agent",
+        prog="bear-code",
+        description="BearCode — a cache-aware, sandboxed, self-evolving Agent Runtime",
         add_help=False,
     )
     parser.add_argument("prompt", nargs="*", help="One-shot prompt")
@@ -53,6 +54,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--thinking", action="store_true", help="Enable extended thinking")
     parser.add_argument("--model", "-m", default=None, help="Model to use")
     parser.add_argument("--api-base", default=None, help="OpenAI-compatible API base URL")
+    parser.add_argument("--sandbox", default=None, choices=["host", "seatbelt", "docker"], help="Execution sandbox mode")
     parser.add_argument("--resume", action="store_true", help="Resume last session")
     parser.add_argument("--max-cost", type=float, default=None, help="Max USD spend")
     parser.add_argument("--max-turns", type=int, default=None, help="Max agentic turns")
@@ -208,6 +210,26 @@ async def run_repl(agent: Agent) -> None:
         if inp == "/cost":
             agent.show_cost()
             continue
+        if inp.startswith("/undo"):
+            cp_id = inp[len("/undo"):].strip() or None
+            res = agent.rollback_last_checkpoint(cp_id)
+            if res.get("ok"):
+                print_info(f"Rolled back to checkpoint {res.get('rolled_back_to')}: restored={len(res.get('restored', []))}, removed={len(res.get('removed', []))}")
+            else:
+                print_error(str(res.get("error") or res))
+            continue
+        if inp == "/trace":
+            summary = agent._tracer.summarize()
+            html_path = export_trace_html(agent._tracer.trace_path) if agent._tracer.trace_path.is_file() else None
+            msg = (
+                f"Session trace: {summary['trace_file']}\n"
+                f"  LLM calls={summary['llm_calls']}, Tools={summary['tool_calls']} (failures={summary['tool_failures']})\n"
+                f"  Cache hit rate={summary['cache_hit_rate'] * 100:.1f}% ({summary['total_cache_read_tokens']}/{summary['total_input_tokens']} tokens)"
+            )
+            if html_path:
+                msg += f"\n  HTML report: {html_path}"
+            print_info(msg)
+            continue
         if inp == "/compact":
             try:
                 await agent.compact()
@@ -342,6 +364,7 @@ Options:
   --thinking          Enable extended thinking (Anthropic only)
   --model, -m         Model to use (default: deepseek-chat, or MODEL env)
   --api-base URL      Override API base URL from CLI or .env
+  --sandbox MODE      Execution sandbox: host | seatbelt | docker
   --resume            Resume the last session
   --max-cost USD      Stop when estimated cost exceeds this amount
   --max-turns N       Stop after N agentic turns
@@ -350,7 +373,9 @@ Options:
 REPL commands:
   /clear              Clear conversation history
   /plan               Toggle plan mode (read-only <-> normal)
-  /cost               Show token usage and cost
+  /cost               Show token usage, KV cache hit rate, and estimated cost
+  /undo [id]          Roll back workspace files to a prior checkpoint
+  /trace              Summarize execution trace and export HTML timeline
   /compact            Manually compact conversation
   /memory             List saved memories
   /skills             List available skills
@@ -363,14 +388,14 @@ REPL commands:
   /<skill-name>       Invoke a skill (e.g. /commit "fix types")
 
 Examples:
-  mini-claude "fix the bug in src/app.ts"
-  mini-claude --yolo "run all tests and fix failures"
-  mini-claude --plan "how would you refactor this?"
-  mini-claude --max-cost 0.50 --max-turns 20 "implement feature X"
-  MODEL=deepseek-chat APIKEY=sk-xxx API=https://api.deepseek.com/anthropic mini-claude "hello"
-  MODEL=gpt-4o OPENAI_API_KEY=sk-xxx OPENAI_BASE_URL=https://aihubmix.com/v1 mini-claude "hello"
-  mini-claude --resume
-  mini-claude  # starts interactive REPL
+  python3 -m agents.main "fix the bug in src/app.py"
+  python3 -m agents.main --yolo --sandbox seatbelt "run all tests and fix failures"
+  python3 -m agents.main --plan "how would you refactor this?"
+  python3 -m agents.main --max-cost 0.50 --max-turns 20 "implement feature X"
+  MODEL=deepseek-chat APIKEY=sk-xxx API=https://api.deepseek.com/anthropic python3 -m agents.main "hello"
+  MODEL=gpt-4o OPENAI_API_KEY=sk-xxx OPENAI_BASE_URL=https://aihubmix.com/v1 python3 -m agents.main "hello"
+  python3 -m agents.main --resume
+  python3 -m agents.main  # starts interactive REPL
 """)
         sys.exit(0)
 
@@ -400,6 +425,7 @@ Examples:
         api_base=resolved_api_base if resolved_use_openai else None,
         anthropic_base_url=resolved_api_base if not resolved_use_openai else None,
         api_key=resolved_api_key,
+        sandbox_mode=args.sandbox,
     )
 
     # Resume session

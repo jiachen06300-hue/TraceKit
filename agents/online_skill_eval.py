@@ -1818,5 +1818,48 @@ async def format_online_skill_eval_async(
     return format_online_skill_eval(report)
 
 
+def evaluate_execution_grounded_gate(
+    *,
+    baseline_runs: list[dict[str, Any]],
+    candidate_runs: list[dict[str, Any]],
+    min_pass_delta: float = 0.0,
+) -> dict[str, Any]:
+    """Deterministic execution-grounded champion promotion gate.
+
+    Compares real sandboxed task executions (Pass@1, average tool calls, failure rate)
+    rather than relying solely on single-turn LLM-as-a-Judge text scoring.
+    """
+    def _agg(runs: list[dict[str, Any]]) -> dict[str, float]:
+        n = len(runs)
+        if n == 0:
+            return {"count": 0, "pass_rate": 0.0, "avg_steps": 0.0, "avg_tokens": 0.0}
+        passed = sum(1 for r in runs if r.get("passed"))
+        steps = sum(float(r.get("tool_calls", 0) or 0) for r in runs)
+        tokens = sum(float(r.get("total_tokens", 0) or 0) for r in runs)
+        return {
+            "count": n,
+            "pass_rate": round(passed / n, 4),
+            "avg_steps": round(steps / n, 2),
+            "avg_tokens": round(tokens / n, 1),
+        }
+
+    base_stats = _agg(baseline_runs)
+    cand_stats = _agg(candidate_runs)
+    pass_delta = round(cand_stats["pass_rate"] - base_stats["pass_rate"], 4)
+    step_delta = round(cand_stats["avg_steps"] - base_stats["avg_steps"], 2)
+    improved = (
+        cand_stats["count"] > 0
+        and pass_delta >= min_pass_delta
+        and (pass_delta > 0 or step_delta < 0)
+    )
+    return {
+        "promoted": bool(improved),
+        "pass_delta": pass_delta,
+        "step_delta": step_delta,
+        "baseline": base_stats,
+        "candidate": cand_stats,
+    }
+
+
 if __name__ == "__main__":
     print(format_online_skill_eval())

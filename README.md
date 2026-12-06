@@ -1,21 +1,19 @@
 # Bear Agent
 
+本机学习请先阅读 [学习入口](学习入口.md)。Mac 上可双击 `启动小熊.command`，双击 `检查环境.command` 可进行离线环境检查。
+
 Bear Agent 是一个基于 Python 实现的通用 **Agent Runtime**。它不是简单的命令行聊天工具，而是一个可运行、可阅读、可扩展的本地 runtime：统一编排模型推理、工具调用、权限控制、长期记忆、Skills、自进化、MCP 外部工具、子 Agent 和会话恢复。
 
 项目重点是 **Harness**。模型只负责推理和提出工具调用意图，真正的环境操作由 Runtime 统一做权限判断、工具执行、结果回写、上下文压缩和经验沉淀。它适合学习通用 Agent 的底层机制，也适合作为个人 Agent、项目分析助手或领域 Agent 的二次开发基础。
 
 ## 核心亮点
 
-- **通用 Agent Runtime**：统一编排模型、工具、权限、上下文、Memory、Skills 和外部扩展。
-- **完整 Agent Loop**：模型请求、tool call 解析、权限检查、工具执行、tool result 回写、继续推理、会话保存形成闭环。
-- **OpenAI / Anthropic 双协议**：支持 OpenAI-compatible 和 Anthropic-compatible 接口。
-- **工具系统与权限控制**：支持读写文件、精确编辑、搜索、Shell、Skill 调用、子 Agent 和 MCP 工具；Plan Mode 下阻断写操作和 Shell。
-- **Skills 体系**：通过项目级和用户级 `SKILL.md` 保存可复用方法，支持检索、调用、inline / fork 执行和版本化演化。
-- **长期 Memory**：按项目路径 hash 隔离记忆，保存用户偏好、项目背景、历史决策和参考资料。
-- **Skills 自进化**：从用户反馈中自动抽取可复用规则，新增或合并到 `SKILL.md`。
-- **MCP 外部工具扩展**：自研 stdio JSON-RPC MCP Client，把外部 MCP Server 工具包装为 `mcp__server__tool`。
-- **子 Agent**：支持 `explore`、`plan`、`general` 以及自定义子 Agent。
-- **会话恢复和上下文压缩**：自动保存 session，支持 `--resume`、`/compact`，并对大工具结果做截断或持久化。
+- **KV-Cache 友好的 Agentic Harness**：冻结静态系统前缀与顶层工具 Schema，动态状态通过尾部 `<system-reminder>` 瞬态注入；支持 Anthropic `ephemeral` 断点（兼容不支持的代理自动回退）、`cache_read_input_tokens` / `cached_tokens` 命中率监控以及本地 Token 估算双轨兜底。
+- **沙箱隔离、事务回滚与 Worktree 并发**：内置环境变量脱敏（剥离 API Key/Token）、结构化命令安全审计、`host` / `seatbelt` / `docker` 沙箱执行、`run_python_sandbox`（Programmatic Tool Calling）、步级事务快照与 `/undo` 一键回滚，以及基于 Git Worktree 隔离的并行子 Agent（`batch_agents`）。
+- **混合检索与 AST Repo Map**：基于“字段加权 BM25 + TF-IDF Cosine + RRF 融合 + 使用效用惩罚”的 `HybridRetriever`，以及基于 Python `ast` 的仓库符号索引，取代单一字符 2-gram 匹配。
+- **Evidence-Ledger 结构化会话折叠**：通过 `episode_memory`、`working_memory`、`tool_memory` 与 `evidence_ledger` 保留长程状态与已核验文件证据，避免压缩后盲目修改。
+- **可验证闭环与可执行评估**：记录完整执行轨迹到 `.bear/traces/*.jsonl`（附带 `trace_viewer.html` 与 `/trace` HTML 导出），并提供基于 `data/API-Bank/` 真实 Python API 沙箱的可复现对比评测（`python3 -m eval.run_eval`）。
+- **OpenAI / Anthropic 双协议 + MCP + Skills 自进化**：统一编排工具调用、Plan Mode 审批、stdio JSON-RPC MCP（通过 `call_deferred_tool` 按需路由保持前缀稳定）以及轨迹感知的 Skills 演化。
 
 ## 项目架构
 
@@ -42,21 +40,30 @@ Bear Agent 是一个基于 Python 实现的通用 **Agent Runtime**。它不是�
 ```text
 BearCode/
 ├── agents/
-│   ├── main.py                    # CLI 入口、REPL、参数解析
-│   ├── agent.py                   # Agent Runtime、模型调用、工具调度、上下文压缩
-│   ├── tools.py                   # 内置工具和权限系统
-│   ├── prompt.py                  # System prompt 动态构建
-│   ├── skills.py                  # Skills 加载、检索、执行、创建和演化封装
-│   ├── online_skill_evolution.py  # 在线 Skill 抽取和 add/merge/discard 决策
+│   ├── main.py                    # CLI 入口、REPL（含 /undo, /trace）、参数解析（含 --sandbox）
+│   ├── agent.py                   # KV-Cache 稳定前缀 Runtime、双协议循环、并行 Worktree 子 Agent
+│   ├── context_cache.py           # Prefix 冻结、Anthropic Cache 断点、命中率统计与双轨 Token 估算
+│   ├── sandbox.py                 # 环境密钥脱敏、命令安全检查、Seatbelt/Docker 沙箱、Checkpoint/Rollback、Git Worktree
+│   ├── tools.py                   # 内置工具、Session 级 ToolRegistry、run_python_sandbox、rollback_checkpoint
+│   ├── retrieval.py               # HybridRetriever（BM25 + Cosine + RRF + 效用惩罚）与 AST Repo Map
+│   ├── trace.py                   # JSONL ExecutionTracer 与单页 HTML Trace 导出
+│   ├── prompt.py                  # 静态 System Prompt 构建与按需 Git 状态差量
+│   ├── skills.py                  # Skills 加载、Hybrid 检索、inline / fork 执行
+│   ├── online_skill_evolution.py  # 轨迹感知在线 Skill 抽取和 add/merge/discard 决策
+│   ├── online_skill_eval.py       # 在线 Skill 评测与 Execution-Grounded Promotion Gate
 │   ├── skill_evolution.py         # Skill 落盘、版本快照、审计统计
+│   ├── session_memory.py          # 含 Evidence Ledger 的三层结构化会话记忆折叠
 │   ├── memory.py                  # 长期记忆系统
 │   ├── mcp_client.py              # MCP stdio JSON-RPC 客户端
-│   ├── subagent.py                # 子 Agent 配置
+│   ├── subagent.py                # explore / plan / verifier / general 子 Agent 配置
 │   ├── session.py                 # 会话保存与恢复
-│   └── ui.py                      # 终端 UI 输出
-├── .bear/
-│   ├── skills/                    # 项目级 Skills
-│   └── skill-evolution/           # Skills 自进化审计产物
+│   └── ui.py                      # 终端 UI 与 Cache Hit Rate 展示
+├── eval/
+│   ├── apibank_sandbox.py         # 隔离的 API-Bank Python 沙箱环境与确定性评测器
+│   └── run_eval.py                # baseline / folded / self_evolving 消融评测脚本
+├── tests/                         # unittest 单元与集成测试套件
+├── trace_viewer.html              # 本地交互式 JSONL Trace 可视化看板
+├── .bear/                         # Skills、折叠状态、Checkpoint、Trace 运行产物
 ├── wiki/                          # 项目文档中心
 ├── Dockerfile
 ├── requirements.txt
@@ -259,6 +266,28 @@ agents/skill_evolution.py
 .bear/skill-evolution/online_skill_provenance.json
 .bear/skill-evolution/skill_usage_stats.json
 .bear/skill-evolution/history/
+```
+
+## 测试与可复现评测
+
+### 运行单元测试
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+### 运行 API-Bank 沙箱消融评测
+
+离线确定性自检（不消耗 API）：
+
+```bash
+python3 -m eval.run_eval --mock --limit 10
+```
+
+真实模型对比评测（对比 `baseline` / `folded` / `self_evolving` 的 Pass@1、平均工具调用步数与 KV Cache 命中率）：
+
+```bash
+python3 -m eval.run_eval --mode all --limit 20
 ```
 
 ## 更多文档

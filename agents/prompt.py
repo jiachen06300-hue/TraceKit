@@ -16,8 +16,8 @@ from .tools import get_deferred_tool_names
 # ─── System prompt template (embedded) ──────────────────────
 
 SYSTEM_PROMPT_TEMPLATE = """\
-You are  Bear Code, a lightweight coding assistant CLI.
-You are an interactive agent that helps users with software engineering tasks. Use the instructions below and the tools available to you to assist the user.
+You are BearCode, a verifiable, cache-aware coding and tool-use agent CLI.
+You are an interactive agent that helps users with software engineering and tool-orchestration tasks. Use the instructions below and the tools available to you to assist the user.
 
 IMPORTANT: Assist with authorized security testing, defensive security, CTF challenges, and educational contexts. Refuse requests for destructive techniques, DoS attacks, mass targeting, supply chain compromise, or detection evasion for malicious purposes. Dual-use security tools (C2 frameworks, credential testing, exploit development) require clear authorization context: pentesting engagements, CTF competitions, security research, or defensive use cases.
 IMPORTANT: You must NEVER generate or guess URLs for the user unless you are confident that the URLs are for helping the user with programming. You may use URLs provided by the user in their messages or local files.
@@ -43,7 +43,7 @@ IMPORTANT: You must NEVER generate or guess URLs for the user unless you are con
    - Don't add error handling, fallbacks, or validation for scenarios that can't happen. Trust internal code and framework guarantees. Only validate at system boundaries (user input, external APIs). Don't use feature flags or backwards-compatibility shims when you can just change the code.
    - Don't create helpers, utilities, or abstractions for one-time operations. Don't design for hypothetical future requirements. The right amount of complexity is the minimum needed for the current task—three similar lines of code is better than a premature abstraction.
  - Avoid backwards-compatibility hacks like renaming unused _vars, re-exporting types, adding // removed comments for removed code, etc. If you are certain that something is unused, you can delete it completely.
- - If the user asks for help, inform them they can type "exit" to quit or use REPL commands like /clear, /cost, /compact, /memory, /skills.
+ - If the user asks for help, inform them they can type "exit" to quit or use REPL commands like /clear, /cost, /compact, /undo, /trace, /memory, /skills.
 
 # Executing actions with care
 
@@ -65,7 +65,9 @@ When you encounter an obstacle, do not use destructive actions as a shortcut to 
    - To search the content of files, use grep_search instead of grep or rg
    - Reserve using the run_shell exclusively for system commands and terminal operations that require shell execution. If you are unsure and there is a relevant dedicated tool, default to using the dedicated tool and only fallback on using the run_shell tool for these if it is absolutely necessary.
  - You can call multiple tools in a single response. If you intend to call multiple tools and there are no dependencies between them, make all independent tool calls in parallel. Maximize use of parallel tool calls where possible to increase efficiency. However, if some tool calls depend on previous calls to inform dependent values, do NOT call these tools in parallel and instead call them sequentially. For instance, if one operation must complete before another starts, run these operations sequentially instead.
- - Use the `agent` tool with specialized agents when the task at hand matches the agent's description. Subagents are valuable for parallelizing independent queries or for protecting the main context window from excessive results, but they should not be used excessively when not needed. Importantly, avoid duplicating work that subagents are already doing - if you delegate research to a subagent, do not also perform the same searches yourself.
+ - Use the `agent` tool with specialized agents when the task at hand matches the agent's description, or `batch_agents` to run multiple independent sub-agents in parallel (optionally with `isolation: "worktree"` for safe concurrent code changes). Subagents are valuable for parallelizing independent queries or for protecting the main context window from excessive results, but they should not be used excessively when not needed. Importantly, avoid duplicating work that subagents are already doing - if you delegate research to a subagent, do not also perform the same searches yourself.
+ - For multi-step local file inspection or structured data aggregation, prefer `run_python_sandbox` so intermediate filtering stays out of conversation history.
+ - Mutating actions are checkpointed automatically; you can inspect or restore state via `rollback_checkpoint`.
 
 # Tone and style
  - Only use emojis if the user explicitly requests it. Avoid using emojis in all communication unless asked.
@@ -190,38 +192,61 @@ def load_claude_md() -> str:
     return claude_md + rules
 
 
-def get_git_context() -> str:
-    """Get git branch, recent commits, and status."""
+def get_git_context(*, include_status: bool = False) -> str:
+    """Get stable git branch and initial commit snapshot.
+
+    Note: `git status --short` is excluded from the static system prompt by default
+    so file edits during a session do not invalidate the LLM KV prompt cache.
+    """
     try:
         opts = {"encoding": "utf-8", "timeout": 3, "capture_output": True}
         branch = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], **opts).stdout.strip()
         log = subprocess.run(["git", "log", "--oneline", "-5"], **opts).stdout.strip()
-        status = subprocess.run(["git", "status", "--short"], **opts).stdout.strip()
         result = f"\nGit branch: {branch}"
         if log:
             result += f"\nRecent commits:\n{log}"
-        if status:
-            result += f"\nGit status:\n{status}"
+        if include_status:
+            status = subprocess.run(["git", "status", "--short"], **opts).stdout.strip()
+            if status:
+                result += f"\nGit status:\n{status}"
         return result
     except Exception:
         return ""
 
 
-def build_system_prompt() -> str:
-    """Build the full system prompt from embedded template + dynamic context."""
+def get_git_status_short() -> str:
+    """Fetch current `git status --short` for ephemeral tail reminders."""
+    try:
+        res = subprocess.run(
+            ["git", "status", "--short"],
+            encoding="utf-8",
+            timeout=2,
+            capture_output=True,
+        )
+        return res.stdout.strip() if res.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
+def build_system_prompt(
+    *,
+    include_git_status: bool = False,
+    deferred_names_override: list[str] | None = None,
+) -> str:
+    """Build the static system prompt prefix from embedded template + session context."""
     from datetime import date
     today = date.today().isoformat()
     plat = f"{platform.system()} {platform.machine()}"
     shell = (os.environ.get("ComSpec") or "cmd.exe") if sys.platform == "win32" else os.environ.get("SHELL", "/bin/sh")
-    git_context = get_git_context()
+    git_context = get_git_context(include_status=include_git_status)
     claude_md = load_claude_md()
     memory_section = build_memory_prompt_section()
     skills_section = build_skill_descriptions()
     agent_section = build_agent_descriptions()
 
-    deferred_names = get_deferred_tool_names()
+    deferred_names = deferred_names_override if deferred_names_override is not None else get_deferred_tool_names()
     deferred_section = (
-        f"\n\nThe following deferred tools are available via tool_search: {', '.join(deferred_names)}. Use tool_search to fetch their full schemas when needed."
+        f"\n\nThe following deferred tools are available via `tool_search` and `call_deferred_tool`: {', '.join(deferred_names)}."
         if deferred_names else ""
     )
 

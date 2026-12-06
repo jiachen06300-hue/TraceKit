@@ -42,6 +42,15 @@ Required schema:
       }
     ],
     "derived_rules": ["rules for using tools or avoiding repeated mistakes"]
+  },
+  "evidence_ledger": {
+    "verified_files": [
+      {"path": "file path", "summary": "verified content or state"}
+    ],
+    "executed_commands": [
+      {"command": "shell or test command", "outcome": "pass/fail and key output"}
+    ],
+    "failed_hypotheses": ["ruled-out assumptions or failed approaches so they are not repeated"]
   }
 }
 
@@ -166,6 +175,7 @@ def parse_folded_memory(text: str) -> dict[str, Any]:
     episode = _as_dict(parsed.get("episode_memory"))
     working = _as_dict(parsed.get("working_memory"))
     tool = _as_dict(parsed.get("tool_memory"))
+    ledger = _as_dict(parsed.get("evidence_ledger"))
 
     return {
         "episode_memory": {
@@ -181,6 +191,11 @@ def parse_folded_memory(text: str) -> dict[str, Any]:
         "tool_memory": {
             "tools_used": _as_list(tool.get("tools_used")),
             "derived_rules": _as_list(tool.get("derived_rules")),
+        },
+        "evidence_ledger": {
+            "verified_files": _as_list(ledger.get("verified_files")),
+            "executed_commands": _as_list(ledger.get("executed_commands")),
+            "failed_hypotheses": _as_list(ledger.get("failed_hypotheses")),
         },
     }
 
@@ -198,6 +213,7 @@ def fallback_folded_memory(transcript: str) -> dict[str, Any]:
             "next_actions": [{"type": "planning", "description": "Review the folded context and continue carefully."}],
         },
         "tool_memory": {"tools_used": [], "derived_rules": []},
+        "evidence_ledger": {"verified_files": [], "executed_commands": [], "failed_hypotheses": []},
     }
 
 

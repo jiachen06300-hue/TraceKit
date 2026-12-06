@@ -18,6 +18,9 @@ class OnlineSkillCandidate:
     instructions: str = ""
     evidence: str = ""
     tags: list[str] = field(default_factory=list)
+    anti_patterns: list[str] = field(default_factory=list)
+    verifier_checks: list[str] = field(default_factory=list)
+    failure_attribution: str = ""
 
 
 def _parse_json_object(text: str) -> dict[str, Any]:
@@ -68,6 +71,16 @@ def _coerce_candidate(obj: dict[str, Any]) -> OnlineSkillCandidate | None:
         tags = [str(part).strip() for part in tags_raw if str(part).strip()]
     else:
         tags = []
+    anti_patterns = [
+        str(x).strip()
+        for x in (obj.get("anti_patterns") or [])
+        if str(x).strip()
+    ][:6]
+    verifier_checks = [
+        str(x).strip()
+        for x in (obj.get("verifier_checks") or [])
+        if str(x).strip()
+    ][:6]
     return OnlineSkillCandidate(
         name=name,
         description=description,
@@ -75,7 +88,23 @@ def _coerce_candidate(obj: dict[str, Any]) -> OnlineSkillCandidate | None:
         instructions=instructions,
         evidence=str(obj.get("evidence") or "").strip(),
         tags=tags[:8],
+        anti_patterns=anti_patterns,
+        verifier_checks=verifier_checks,
+        failure_attribution=str(obj.get("failure_attribution") or "").strip(),
     )
+
+
+def _format_candidate_instructions(candidate: OnlineSkillCandidate) -> str:
+    body = candidate.instructions.strip()
+    if candidate.anti_patterns and "## Anti-Patterns" not in body:
+        body += "\n\n## Anti-Patterns (Learned from Trajectory Failures)\n" + "\n".join(
+            f"- {item}" for item in candidate.anti_patterns
+        )
+    if candidate.verifier_checks and "## Verification Checks" not in body:
+        body += "\n\n## Verification Checks\n" + "\n".join(
+            f"- {item}" for item in candidate.verifier_checks
+        )
+    return body
 
 
 async def extract_online_skill_candidate(
@@ -84,17 +113,19 @@ async def extract_online_skill_candidate(
     side_query: SideQuery,
     retrieved_reference: dict[str, Any] | None = None,
     hint: str = "",
+    trajectory_signals: dict[str, Any] | None = None,
 ) -> OnlineSkillCandidate | None:
     system = (
-        "You are Bear Code's online Skill Extractor.\n"
-        "Extract at most ONE reusable skill candidate from a live conversation window.\n"
+        "You are BearCode's trajectory-aware Skill Extractor.\n"
+        "Extract at most ONE reusable skill candidate from a live conversation window AND execution trajectory signals.\n"
         "Output ONLY strict JSON: {\"skills\": []} or {\"skills\": [{...}]}.\n\n"
-        "Candidate fields: name, description, when_to_use, instructions, evidence, tags.\n\n"
+        "Candidate fields: name, description, when_to_use, instructions, evidence, tags, "
+        "anti_patterns (list of mistakes/errors to avoid), verifier_checks (list of objective post-conditions), "
+        "failure_attribution (short root cause if prior tools failed).\n\n"
         "Rules:\n"
-        "- USER turns are the primary evidence. Assistant turns are context only.\n"
-        "- A next user feedback turn may confirm, reject, or refine the prior assistant behavior.\n"
-        "- Do not extract assistant-only guesses, weak confirmations, one-off task payload, secrets, project facts, URLs, account IDs, exact dates, or temporary parameters.\n"
-        "- Extract only durable workflow, output policy, implementation preference, correction, or repeated constraint likely useful for future similar tasks.\n"
+        "- Primary evidence comes from USER corrections/feedback AND verified tool-execution failures/recoveries in trajectory_signals.\n"
+        "- Do not extract assistant-only guesses, weak confirmations, one-off task payload, secrets, project facts, URLs, account IDs, or exact dates.\n"
+        "- Focus on durable tool-use ordering, parameter constraints, debugging workflows, or output policies.\n"
         "- Remove entity names and runtime-specific payload; use placeholders where needed.\n"
         "- retrieved_reference is identity context only; never treat it as new user evidence.\n"
         "- If evidence is weak, generic, or low-value, return {\"skills\": []}.\n"
@@ -103,6 +134,7 @@ async def extract_online_skill_candidate(
         "messages": messages,
         "hint": hint,
         "retrieved_reference": retrieved_reference or None,
+        "trajectory_signals": trajectory_signals or None,
     }
     parsed = _parse_json_object(await side_query(system, json.dumps(payload, ensure_ascii=False)))
     skills = parsed.get("skills")
@@ -230,7 +262,7 @@ async def maintain_online_skill_candidate(
     result = create_skill(
         name=candidate.name,
         description=candidate.description,
-        instructions=candidate.instructions,
+        instructions=_format_candidate_instructions(candidate),
         when_to_use=candidate.when_to_use,
         target=target,
         context="inline",
@@ -250,6 +282,7 @@ async def online_ingest(
     hint: str = "",
     confirm_write: ConfirmWrite | None = None,
     target: str = "project",
+    trajectory_signals: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     from .skills import record_online_provenance
 
@@ -259,6 +292,7 @@ async def online_ingest(
             side_query=side_query,
             retrieved_reference=retrieved_reference,
             hint=hint,
+            trajectory_signals=trajectory_signals,
         )
     except Exception as exc:
         result = {"ok": False, "action": "failed", "error": str(exc)}
