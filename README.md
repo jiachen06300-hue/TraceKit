@@ -1,8 +1,8 @@
-# Bear Agent
+# TraceKit AI 编程助手
 
 本机学习请先阅读 [学习入口](学习入口.md)。Mac 上可双击 `启动小熊.command`，双击 `检查环境.command` 可进行离线环境检查。
 
-Bear Agent 是一个基于 Python 实现的通用 **Agent Runtime**。它不是简单的命令行聊天工具，而是一个可运行、可阅读、可扩展的本地 runtime：统一编排模型推理、工具调用、权限控制、长期记忆、Skills、自进化、MCP 外部工具、子 Agent 和会话恢复。
+TraceKit 是一个基于 Python 的命令行 AI 编程助手。它把模型请求、工具执行、权限控制和会话记忆串成 Agent 循环，支持 MCP 工具、Skills 和多个子 Agent 协作。
 
 项目重点是 **Harness**。模型只负责推理和提出工具调用意图，真正的环境操作由 Runtime 统一做权限判断、工具执行、结果回写、上下文压缩和经验沉淀。它适合学习通用 Agent 的底层机制，也适合作为个人 Agent、项目分析助手或领域 Agent 的二次开发基础。
 
@@ -17,7 +17,7 @@ Bear Agent 是一个基于 Python 实现的通用 **Agent Runtime**。它不是�
 
 ## 项目架构
 
-![Bear Agent 总体架构](wiki/assets/architecture/01-overall-architecture.svg)
+![TraceKit 总体架构](wiki/assets/architecture/01-overall-architecture.svg)
 
 核心运行链路：
 
@@ -38,7 +38,7 @@ Bear Agent 是一个基于 Python 实现的通用 **Agent Runtime**。它不是�
 ## 目录结构
 
 ```text
-BearCode/
+TraceKit/
 ├── agents/
 │   ├── main.py                    # CLI 入口、REPL（含 /undo, /trace）、参数解析（含 --sandbox）
 │   ├── agent.py                   # KV-Cache 稳定前缀 Runtime、双协议循环、并行 Worktree 子 Agent
@@ -164,7 +164,7 @@ python3 -m agents.main --resume
 
 ## Skills 自进化
 
-Bear Agent 的核心特色是 **Skills 自进化**。它可以从用户明确反馈中抽取未来可复用的规则，并自动新增或合并到项目级或用户级 `SKILL.md`。
+TraceKit 的核心特色是 **Skills 自进化**。它可以从用户明确反馈中抽取未来可复用的规则，并自动新增或合并到项目级或用户级 `SKILL.md`。
 
 ### 1. 开启自动自进化
 

@@ -93,7 +93,7 @@ def export_trace_html(trace_path: Path, out_path: Path | None = None) -> Path:
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>BearCode Trace — {safe_title}</title>
+<title>TraceKit Trace — {safe_title}</title>
 <style>
   :root {{ --bg:#0f1419; --card:#171f27; --border:#273340; --text:#e6edf3; --muted:#8b9bb4; --accent:#f6c177; --cyan:#56d4dd; --green:#3fb950; --red:#f85149; }}
   body {{ margin:0; font-family:ui-sans-serif,system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); padding:24px; }}
@@ -113,7 +113,7 @@ def export_trace_html(trace_path: Path, out_path: Path | None = None) -> Path:
 </style>
 </head>
 <body>
-  <h1>BearCode Execution Trace: {safe_title}</h1>
+  <h1>TraceKit Execution Trace: {safe_title}</h1>
   <div id="summary" class="grid"></div>
   <div id="timeline"></div>
   <script>

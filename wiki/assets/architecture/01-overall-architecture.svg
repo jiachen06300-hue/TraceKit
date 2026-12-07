@@ -9,7 +9,7 @@
   </defs>
   <rect class="bg" width="1920" height="1280"/>
   <rect class="bluePanel shadow" x="40" y="34" width="1840" height="120" rx="24"/>
-  <text class="title" x="610" y="108">Bear Code 总体架构</text>
+  <text class="title" x="610" y="108">TraceKit 总体架构</text>
   <text class="small" x="620" y="138">Agentic Harness · 自进化 Skills · Memory · MCP · 子 Agent</text>
 
   <rect class="panel shadow" x="60" y="210" width="360" height="760" rx="22"/>

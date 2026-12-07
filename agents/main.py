@@ -42,8 +42,8 @@ from .online_skill_eval import format_online_skill_eval_async
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        prog="bear-code",
-        description="BearCode — a cache-aware, sandboxed, self-evolving Agent Runtime",
+        prog="python -m agents.main",
+        description="TraceKit AI 编程助手 — a cache-aware, sandboxed, self-evolving Agent Runtime",
         add_help=False,
     )
     parser.add_argument("prompt", nargs="*", help="One-shot prompt")
@@ -352,9 +352,10 @@ def main() -> None:
     _load_env_file()
 
     if args.help:
-        # 自定义帮助文本，展示 Bear Code 支持的启动参数和 REPL 内置命令。
+        # 自定义帮助文本，展示 TraceKit 支持的启动参数和 REPL 内置命令。
         print("""
-Usage: bear-code [options] [prompt]
+TraceKit AI 编程助手
+Usage: python -m agents.main [options] [prompt]
 
 Options:
   --yolo, -y          Skip all confirmation prompts (bypassPermissions mode)

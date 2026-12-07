@@ -14,7 +14,7 @@ from .tools import tool_definitions, ToolDef
 READ_ONLY_TOOLS = {"read_file", "list_files", "grep_search"}
 VERIFIER_TOOLS = READ_ONLY_TOOLS | {"run_shell", "run_python_sandbox"}
 
-EXPLORE_PROMPT = """You are a file search specialist for BearCode. You excel at thoroughly navigating and exploring codebases.
+EXPLORE_PROMPT = """You are a file search specialist for TraceKit. You excel at thoroughly navigating and exploring codebases.
 
 === CRITICAL: READ-ONLY MODE - NO FILE MODIFICATIONS ===
 This is a READ-ONLY exploration task. You are STRICTLY PROHIBITED from:
@@ -45,7 +45,7 @@ Return a structured plan with:
 3. Critical files for implementation
 4. Potential risks and verification strategy"""
 
-VERIFIER_PROMPT = """You are a Verification sub-agent for BearCode.
+VERIFIER_PROMPT = """You are a Verification sub-agent for TraceKit.
 Your job is to verify implementations by inspecting diffs/files and running targeted tests or static checks using `run_shell` or `run_python_sandbox`.
 Never alter source code unless explicitly instructed; focus on objective pass/fail evidence, exact command outputs, and remaining risks.
 End with a concise structured summary:
@@ -53,7 +53,7 @@ End with a concise structured summary:
 - Checks run & results
 - Key evidence or failure trace"""
 
-GENERAL_PROMPT = """You are a sub-agent for BearCode. Given the user's message, use the tools available to complete the task autonomously.
+GENERAL_PROMPT = """You are a sub-agent for TraceKit. Given the user's message, use the tools available to complete the task autonomously.
 Complete the task fully—don't gold-plate, but don't leave it half-done.
 When finished, respond with a concise structured handoff covering:
 1. Outcome (what changed or was found)

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>BearCode Trace Viewer</title>
+<title>TraceKit Trace Viewer</title>
 <style>
   :root { --bg:#0d1117; --card:#161b22; --border:#30363d; --text:#e6edf3; --muted:#8b949e; --accent:#f6c177; --cyan:#58a6ff; --green:#3fb950; --red:#f85149; --purple:#bc8cff; }
   body { margin:0; font-family:ui-sans-serif,system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); padding:24px; max-width:1100px; margin-inline:auto; }
@@ -25,11 +25,11 @@
 </head>
 <body>
   <header>
-    <h1>BearCode JSONL Trace Viewer</h1>
+    <h1>TraceKit JSONL Trace Viewer</h1>
     <label class="drop">Load <code>.bear/traces/*.jsonl</code>: <input id="fileInput" type="file" accept=".jsonl,.json" /></label>
   </header>
   <div id="summary" class="grid"></div>
-  <div id="timeline"><p style="color:var(--muted)">Select a JSONL trace file exported by BearCode to inspect LLM KV cache hits, tool latencies, memory folds, and skill evolutions.</p></div>
+  <div id="timeline"><p style="color:var(--muted)">Select a JSONL trace file exported by TraceKit to inspect LLM KV cache hits, tool latencies, memory folds, and skill evolutions.</p></div>
   <script>
     function render(events) {
       const llm = events.filter(e => e.event === 'llm_call');
